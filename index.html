@@ -38,6 +38,9 @@
   .poruka .ime { font-size:30px; margin-top:12px; font-weight:600; }
   .poruka .vrijeme { font-size:64px; font-weight:800; margin-top:8px; font-variant-numeric:tabular-nums; }
   .poruka .dodatno { font-size:17px; margin-top:14px; opacity:.9; }
+  .poruka .dan { font-size:34px; font-weight:800; margin-top:14px; }
+  .poruka .ponuda { margin-top:16px; background:#fff; color:#111; border:0; border-radius:14px; padding:16px 28px; font-size:26px; font-weight:800; }
+  .poruka [hidden] { display:none; }
   .demo { background:var(--narancasta); color:#000; text-align:center; font-size:12px; border-radius:6px; padding:3px; }
 </style>
 </head>
@@ -65,7 +68,9 @@
   <div class="vrsta" id="pVrsta"></div>
   <div class="ime" id="pIme"></div>
   <div class="vrijeme" id="pVrijeme"></div>
+  <div class="dan" id="pDan" hidden></div>
   <div class="dodatno" id="pDodatno"></div>
+  <button class="ponuda" id="pPonuda" type="button" hidden></button>
 </div>
 
 <canvas id="platno" hidden></canvas>
@@ -100,18 +105,20 @@ osvjeziSat(); setInterval(osvjeziSat, 5000);
 
 // ---------------------------------------------------------------- slanje
 var zauzeto = false;
-function posalji(nacin, vrijednost) {
+/** dopuna = {id, sto, vrijeme}: radnik je pritisnuo ponuđeno vrijeme; inače nova prijava. */
+function posalji(nacin, vrijednost, dopuna) {
   if (zauzeto) return;
   zauzeto = true;
   var gotovo = function (r) { zauzeto = false; prikazi(r); };
   var greska = function (e) { zauzeto = false; prikazi({ ok: false, poruka: 'Nema veze s poslužiteljem. Pokušajte ponovno.' }); };
-  if (DEMO) return setTimeout(function () { gotovo(demoPrijava(nacin, vrijednost)); }, 300);
+  if (DEMO) return setTimeout(function () { gotovo(dopuna ? { ok: true, ime: dopuna.id, vrsta: 'DOLAZAK', sat: '', poruka: 'Upisano ' + dopuna.vrijeme } : demoPrijava(nacin, vrijednost)); }, 300);
   if (!SAMOSTALNO && window.google && google.script && google.script.run) {
     google.script.run.withSuccessHandler(gotovo).withFailureHandler(greska)
       .prijava(CFG.kljuc, nacin, vrijednost, CFG.terminal);
   } else {
     fetch(CFG.apiUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ k: CFG.kljuc, nacin: nacin, vrijednost: vrijednost, terminal: CFG.terminal }) })
+      body: JSON.stringify(dopuna ? { k: CFG.kljuc, dopuni: dopuna.id, sto: dopuna.sto, vrijeme: dopuna.vrijeme, terminal: CFG.terminal }
+        : { k: CFG.kljuc, nacin: nacin, vrijednost: vrijednost, terminal: CFG.terminal }) })
       .then(function (r) { return r.json(); }).then(gotovo).catch(greska);
   }
 }
@@ -131,8 +138,36 @@ function demoPrijava(nacin, v) {
 }
 
 // ---------------------------------------------------------------- prikaz rezultata
-var porukaTimer;
+var porukaTimer, dopuna = null, poslije = null;
+/** Prošli radni dan bez odjave/prijave: PRVO upozorenje s jednim gumbom, zatim običan ekran (današnja prijava je već upisana). */
+function upozori(r) {
+  var el = document.getElementById('poruka'), odjava = r.upozorenje === 'NEMA ODJAVE';
+  el.className = 'poruka vidljiva ponovljeno';
+  document.getElementById('pVrsta').textContent = r.upozorenje;
+  document.getElementById('pIme').textContent = r.ime;
+  document.getElementById('pVrijeme').textContent = '';
+  document.getElementById('pDan').hidden = false;
+  document.getElementById('pDan').textContent = r.dan;
+  document.getElementById('pDodatno').textContent = r.opis + (odjava ? ', odjava nije upisana' : ', prijava nije upisana');
+  dopuna = r.ponuda && r.id ? { id: r.id, sto: r.upozorenje, vrijeme: r.ponuda } : null;
+  document.getElementById('pPonuda').hidden = !dopuna;
+  document.getElementById('pPonuda').textContent = dopuna ? (odjava ? 'Odjavi me u ' : 'Prijavi me u ') + r.ponuda : '';
+  poslije = { ok: true, ime: r.ime, vrsta: r.vrsta, sat: r.sat, poruka: '' };
+  zvuk(false);
+  if (navigator.vibrate) navigator.vibrate([80, 60, 80]);
+  clearTimeout(porukaTimer);
+  porukaTimer = setTimeout(zatvori, dopuna ? 12000 : 5000);
+}
+function zatvori() {
+  var d = poslije;
+  poslije = null;
+  if (d) prikazi(d); else document.getElementById('poruka').className = 'poruka';
+}
+
 function prikazi(r) {
+  if (r.ok && r.upozorenje) return upozori(r);
+  poslije = dopuna = null;
+  document.getElementById('pDan').hidden = document.getElementById('pPonuda').hidden = true;
   var el = document.getElementById('poruka');
   el.className = 'poruka vidljiva ' + (!r.ok ? 'greska' : r.ponovljeno ? 'ponovljeno' : r.vrsta === 'ODLAZAK' ? 'odlazak' : 'dolazak');
   document.getElementById('pVrsta').textContent = !r.ok ? 'GREŠKA' : r.vrsta;
@@ -145,7 +180,13 @@ function prikazi(r) {
   porukaTimer = setTimeout(function () { el.className = 'poruka'; }, r.ok ? 3000 : 3500);
 }
 var porukaEl = document.getElementById('poruka');
-porukaEl.addEventListener('click', function () { porukaEl.className = 'poruka'; });
+porukaEl.addEventListener('click', function () { clearTimeout(porukaTimer); zatvori(); });
+document.getElementById('pPonuda').addEventListener('click', function (e) {
+  e.stopPropagation();
+  var d = dopuna;
+  dopuna = poslije = null; this.hidden = true;
+  if (d) { clearTimeout(porukaTimer); posalji('', '', d); }
+});
 
 var audio;
 function zvuk(dobro) {
